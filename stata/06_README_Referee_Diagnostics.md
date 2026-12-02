@@ -27,7 +27,7 @@ Diagnósticos pedidos por los referees de JDE (DEVEC-D-26-00767) y resultados de
 | C | Masa en el corte, heaping, densidad (R2.4) | corte codificado como elegible, donut 1/5/10/20, densidad a nivel hogar |
 | D | Una sola especificación central (R1.9) | sin covariables, msetwo, p=2 (apéndice) a nivel hogar |
 | E | Balance local y descriptivos de la muestra RD (R1.5, R2) | prueba conjunta, hojas `rd_sample_*` |
-| F | Suavidad antes del programa (R1.8) | 2019 en R$499; asistencia 2019 de los hogares 2020 en el corte 2020 |
+| F | Suavidad antes del programa (R1.8) y variable de asignación pre-tratamiento (R2.4) | 2019 en R$499; asistencia 2019 de los hogares 2020 en el corte 2020; asistencia 2020 contra ingreso 2019 (corte R$499) |
 | G | Prueba formal de género (R2.6) | RD agrupado con interacción hija, Wald, a nivel hogar y persona |
 | H | Reducción de la transferencia (R1.3) | efectos por trimestre; Q4 (R$600) vs Q2–Q3 (R$1.200) |
 | I | Regla legal "per cápita ≤ ½ SM **o** total ≤ 3 SM" | RD por tamaño del hogar; RD en ingreso total R$3.135 |

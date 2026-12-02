@@ -519,7 +519,7 @@ capture noisily {
     gen byte hijo_i = (hijo == 1)
     foreach g in ym yw y kid {
         * covariates that vary within the group (no constant columns)
-        if inlist("`g'", "ym", "yw") local pcovs "jefe_i hijo_i miembros urbano nivedu_hh"
+        if inlist("`g'", "ym", "yw") local pcovs "hijo_i miembros urbano nivedu_hh"
         if "`g'" == "y"              local pcovs "hombre jefe_i hijo_i miembros urbano nivedu_hh"
         if "`g'" == "kid"            local pcovs "hombre miembros urbano nivedu_hh"
         preserve
@@ -563,6 +563,7 @@ capture noisily {
     keep if idp_match_individual == 1
     preserve
     keep if ano == 2019
+    replace ipcf = . if cohh != 1
     sort idp_i trimestre
     by idp_i: keep if _n == 1
     keep idp_i asiste ipcf
@@ -592,7 +593,9 @@ capture noisily {
     }
     * 2019 household per-capita income (pre-AE) of the same households
     bysort idp_h: egen double ipcf19_hh = mean(ipcf_2019)
-    gen double rv19 = ipcf19_hh - $cut2020
+    * 2019 income against the 2019 half minimum wage (BRL 499), as in F1;
+    * a reduced form on a proxy for 2020 eligibility, so it is attenuated
+    gen double rv19 = ipcf19_hh - $cut2019
     collapse (first) rv rv19 miembros urbano prop_male nivedu_hh region_num state_num ///
         y_sons y_daus y_kids z_sons z_daus z_kids, by(idp_h)
     foreach g in sons daus kids {
