@@ -12,6 +12,12 @@ WHAT IT DOES (the paper's baseline specification is NOT changed)
   A. Replicates the household-level baseline (Figure 4: 0.160 for sons 18-24) and
      writes the RD design table: bandwidths, effective N by side, support points,
      households exactly at the cutoff, number of clusters, comparison mean.
+     The check also computes "mdiff" (mean below minus mean above inside the
+     bandwidth): the household-level R plots (R/04_*.R) draw that difference
+     with +/-1 SE bars, so the log shows whether Figure 4's 0.160 is an RD
+     estimate and whether its bars are 95% intervals.
+  A2. Person-level RD (each young person one observation), replicating the
+     earlier individual-level results (young men 18-24: 0.272, SE 0.095).
   B. Inference only: same bandwidths, standard errors clustered by 27 states and
      heteroskedasticity-robust (HC1) instead of 5 macro-regions.
   C. Running variable: households at exactly BRL 522.50 coded as eligible (the law
@@ -22,7 +28,8 @@ WHAT IT DOES (the paper's baseline specification is NOT changed)
      RD-sample descriptives below/above the cutoff (Referee 1, comment 5).
   F. Pre-program smoothness (Referee 1, comment 8): 2019 attendance at the 2019
      cutoff (BRL 499), and 2019 attendance of the 2020 panel households at the
-     2020 cutoff.
+     2020 cutoff. F3: 2020 attendance against 2019 (pre-AE) income of the same
+     households (Referee 2, comment 4: pre-treatment running variable).
   G. Gender (Referee 2, comment 6): pooled local-linear RD with sons/daughters
      interactions, common bandwidth, Wald test. Household-mean and person level.
   H. Transfer cut (Referee 1, comment 3): single mothers received BRL 1,200 a month
@@ -88,6 +95,7 @@ foreach pkg in rdrobust rddensity lpdensity {
         exit 199
     }
 }
+capture restore
 noi which rdrobust
 noi which rddensity
 
@@ -127,6 +135,7 @@ program define sm_flag
     if !_rc {
         replace sm = (hh_madre_soltera_rob_`year' == 1)
         local done 1
+        noi di as text "Single-mother flag for `year': hh_madre_soltera_rob_`year'"
     }
     if `done' == 0 {
         capture confirm variable hh_madre_soltera_rob_2020
@@ -135,6 +144,8 @@ program define sm_flag
             if r(N) > 0 {
                 replace sm = (hh_madre_soltera_rob_2020 == 1)
                 local done 1
+                noi di as text "Single-mother flag for `year': hh_madre_soltera_rob_2020 (CHECK: is it the 2020 status carried to `year' rows?)"
+                if `year' != 2020 noi tab ano hh_madre_soltera_rob_2020, missing
             }
         }
     }
@@ -209,7 +220,8 @@ program define build_hh
     collapse (first) rv rve ipcf tot_inc miembros urbano prop_male nivedu_hh ///
         head_age nro_hijos region_num state_num `ylist', by(idp_h `byv')
     egen long hhid = group(idp_h)
-    gen byte elig = (rv <= 0)
+    * same coding as rdrobust and the paper: exactly BRL 522.50 is ineligible
+    gen byte elig = (rv < 0) if !missing(rv)
     qui levelsof region_num, local(lr)
     qui levelsof state_num, local(ls)
     noi di as text "Households: " _N "  | regions: `: word count `lr''  | states: `: word count `ls''"
@@ -227,7 +239,7 @@ program define rdpost
     if _rc {
         noi di as error "ERROR in rdrobust: `sec' `grp' `spc'"
         post $PH ("`sec'") ("`grp'") ("`spc'") (.) (.) (.) (.) (.) (.) (.) (.) (.) (.) ///
-            (.) (.) (.) (.) (.) (.) (.) (.)
+            (.) (.) (.) (.) (.) (.) (.) (.) (.)
         exit
     }
     local tcl = `sgn' * e(tau_cl)
@@ -254,7 +266,7 @@ program define rdpost
     }
     * clusters inside the bandwidth
     local ncl = .
-    if regexm(`"`opts'"', "cluster\(([A-Za-z0-9_]+)\)") {
+    if regexm(`"`opts'"', "cluster +([A-Za-z0-9_]+)") {
         local cv = regexs(1)
         tempvar tg
         qui egen `tg' = tag(`cv') if `x' >= -`hl' & `x' <= `hr' & !missing(`y')
@@ -283,8 +295,16 @@ program define rdpost
     if `sgn' == -1 qui sum `y' if `x' >= 0 & `x' <= `hr'
     else           qui sum `y' if `x' < 0 & `x' >= -`hl'
     local cm = r(mean)
+    * mean below minus mean above inside the conventional bandwidth, strict
+    * inequalities as in 02_Reestimation_RD_Asiste.do (rows "Mean above/below
+    * (Conv)"), which is what the household-level R coefficient plots draw
+    qui sum `y' if `x' < 0 & `x' > -`hl'
+    local mb = r(mean)
+    qui sum `y' if `x' > 0 & `x' < `hr'
+    local ma = r(mean)
+    local md = `sgn' * (`ma' - `mb')
     post $PH ("`sec'") ("`grp'") ("`spc'") (`tcl') (`tbc') (`se') (`cil') (`ciu') (`pv') ///
-        (`hl') (`hr') (`bl') (`br') (`N') (`Ne') (`Ni') (`ncl') (`se_supp') (`si_supp') (`m0') (`cm')
+        (`hl') (`hr') (`bl') (`br') (`N') (`Ne') (`Ni') (`ncl') (`se_supp') (`si_supp') (`m0') (`cm') (`md')
     global RDOK 1
     global RD_h = `hl'
     global RD_b = `bl'
@@ -295,15 +315,16 @@ end
 capture program drop postlin
 program define postlin
     args sec grp spc h
+    * conventional local-linear inference (t-based), not bias-corrected
     local est = r(estimate)
     local se  = r(se)
-    local cil = `est' - invnormal(0.975) * `se'
-    local ciu = `est' + invnormal(0.975) * `se'
-    local pv  = 2 * normal(-abs(`est' / `se'))
+    local cil = r(lb)
+    local ciu = r(ub)
+    local pv  = r(p)
     local N   = e(N)
     local ncl = e(N_clust)
     post $PH ("`sec'") ("`grp'") ("`spc'") (`est') (`est') (`se') (`cil') (`ciu') (`pv') ///
-        (`h') (`h') (.) (.) (`N') (.) (.) (`ncl') (.) (.) (.) (.)
+        (`h') (`h') (.) (.) (`N') (.) (.) (`ncl') (.) (.) (.) (.) (.)
 end
 
 /*==============================================================================
@@ -313,7 +334,7 @@ tempname PH
 global PH `PH'
 postfile `PH' str4 section str12 group str24 spec ///
     double(tau tau_bc se_rb ci_l ci_u pval h_l h_r b_l b_r) ///
-    double(N Ne Ni nclus supp_e supp_i mass0 cmean) ///
+    double(N Ne Ni nclus supp_e supp_i mass0 cmean mdiff) ///
     using "$out_dir\06_diag_results.dta", replace
 
 local GROUPS "sons daus ych kids boys girls"
@@ -332,14 +353,15 @@ capture noisily {
     keep if abs(rv) <= 50
     contract ipcf, freq(n_hh)
     gsort -n_hh
-    noi list ipcf n_hh in 1/15, noobs
+    noi list ipcf n_hh in 1/`=min(15, _N)', noobs
     export excel using "$out_dir\06_diag_results.xlsx", sheet("heaping_pm50") sheetreplace firstrow(variables)
     restore
     qui count if rv == 0
     noi di as text "Households with per-capita income exactly BRL 522.50: " r(N)
     post $PH ("C") ("all") ("mass_at_cutoff") (.) (.) (.) (.) (.) (.) (.) (.) (.) (.) ///
-        (_N) (.) (.) (.) (.) (.) (r(N)) (.)
+        (_N) (.) (.) (.) (.) (.) (r(N)) (.) (.)
 }
+capture restore
 
 capture noisily {
     use "$out_dir\tmp_hh2020.dta", clear
@@ -377,6 +399,7 @@ capture noisily {
         rdpost D `g' p2 y_`g' rv -1
     }
 }
+capture restore
 
 * C. Donut RD (drop households within d reais of the cutoff)
 capture noisily {
@@ -389,6 +412,7 @@ capture noisily {
         }
     }
 }
+capture restore
 
 * C. Density test at household level (one observation per household)
 capture noisily {
@@ -396,21 +420,23 @@ capture noisily {
     foreach xv in rv rve {
         capture noisily rddensity `xv', c(0)
         if !_rc {
-            local T = e(T_q)
+            * T_q is right minus left; flip for rv so the sign reads eligible minus ineligible
+            local T = cond("`xv'" == "rv", -1, 1) * e(T_q)
             local p = e(pv_q)
             local n = e(N_l) + e(N_r)
             post $PH ("C") ("all") ("density_`xv'") (.) (`T') (.) (.) (.) (`p') ///
-                (e(h_l)) (e(h_r)) (.) (.) (`n') (.) (.) (.) (.) (.) (.) (.)
+                (e(h_l)) (e(h_r)) (.) (.) (`n') (.) (.) (.) (.) (.) (.) (.) (.)
         }
     }
     * same test for households with a son aged 18-24
     keep if n_sons > 0
     capture noisily rddensity rv, c(0)
     if !_rc {
-        post $PH ("C") ("sons") ("density_rv") (.) (e(T_q)) (.) (.) (.) (e(pv_q)) ///
-            (e(h_l)) (e(h_r)) (.) (.) (e(N_l) + e(N_r)) (.) (.) (.) (.) (.) (.) (.)
+        post $PH ("C") ("sons") ("density_rv") (.) (-e(T_q)) (.) (.) (.) (e(pv_q)) ///
+            (e(h_l)) (e(h_r)) (.) (.) (e(N_l) + e(N_r)) (.) (.) (.) (.) (.) (.) (.) (.)
     }
 }
+capture restore
 
 * E. Local covariate balance and RD-sample descriptives
 capture noisily {
@@ -426,6 +452,7 @@ capture noisily {
     * E2. Households with a son 18-24, inside the sons' baseline bandwidth
     global RDOPTS "c(0) p(1) all masspoints(adjust) vce(cluster region_num) covs($covs_base)"
     rdpost A sons base_again y_sons rv -1
+    if $RDOK != 1 error 498
     local hs = $RD_h
     keep if !missing(y_sons) & abs(rv) <= `hs'
     gen double w = 1 - abs(rv) / `hs'
@@ -436,8 +463,10 @@ capture noisily {
     export excel using "$out_dir\06_diag_results.xlsx", sheet("rd_sample_sons") sheetreplace firstrow(variables)
     restore
     * Joint test: stacked standardized covariates, local linear by side, triangular weights
+    local drop has_son
+    local JCOVS : list COVS - drop
     local k 0
-    foreach v of local COVS {
+    foreach v of local JCOVS {
         local ++k
         gen double c`k' = `v'
     }
@@ -452,8 +481,9 @@ capture noisily {
     local F = r(F)
     local p = r(p)
     post $PH ("E") ("sons") ("joint_balance") (.) (`F') (.) (.) (.) (`p') ///
-        (`hs') (`hs') (.) (.) (e(N)) (.) (.) (e(N_clust)) (.) (.) (.) (.)
+        (`hs') (`hs') (.) (.) (e(N)) (.) (.) (e(N_clust)) (.) (.) (.) (.) (.)
 }
+capture restore
 
 * E3. RD-sample descriptives for all households inside the sons' bandwidth
 capture noisily {
@@ -467,6 +497,50 @@ capture noisily {
         y_sons y_daus y_kids (sum) households = one, by(elig)
     export excel using "$out_dir\06_diag_results.xlsx", sheet("rd_sample_allhh") sheetreplace firstrow(variables)
 }
+capture restore
+
+/*==============================================================================
+A2. PERSON-LEVEL RD (each young person is one observation)
+    Earlier person-level results (UNAL deck, Nov 2025): young men 18-24 0.272
+    (SE 0.095), young women 18-24 -0.022 (0.057), all 18-24 0.189 (0.061),
+    children under 18 -0.002 (0.014).
+==============================================================================*/
+capture noisily {
+    use "$data_file", clear
+    keep if ano == 2020 & inlist(trimestre, 2, 3, 4) & cohh == 1
+    sm_flag 2020
+    keep if sm == 1
+    gen double rv = ipcf - $cut2020
+    bysort idp_h: egen nivedu_hh = max(nivedu * (jefe == 1))
+    capture drop region_num
+    encode region_est1, gen(region_num)
+    state_id
+    gen byte jefe_i = (jefe == 1)
+    gen byte hijo_i = (hijo == 1)
+    foreach g in ym yw y kid {
+        * covariates that vary within the group (no constant columns)
+        if inlist("`g'", "ym", "yw") local pcovs "jefe_i hijo_i miembros urbano nivedu_hh"
+        if "`g'" == "y"              local pcovs "hombre jefe_i hijo_i miembros urbano nivedu_hh"
+        if "`g'" == "kid"            local pcovs "hombre miembros urbano nivedu_hh"
+        preserve
+        capture noisily {
+            if "`g'" == "ym"  keep if hombre == 1 & edad >= 18 & edad < 25
+            if "`g'" == "yw"  keep if hombre == 0 & edad >= 18 & edad < 25
+            if "`g'" == "y"   keep if edad >= 18 & edad < 25
+            if "`g'" == "kid" keep if hijo == 1 & edad < 18
+            global RDOPTS "c(0) p(1) all masspoints(adjust) vce(cluster region_num) covs(`pcovs')"
+            rdpost A `g' person asiste rv -1
+            if $RDOK == 1 {
+                local h = $RD_h
+                local b = $RD_b
+                global RDOPTS "c(0) p(1) all masspoints(adjust) h(`h') b(`b') vce(cluster state_num) covs(`pcovs')"
+                rdpost B `g' person_state27 asiste rv -1
+            }
+        }
+        restore
+    }
+}
+capture restore
 
 /*==============================================================================
 F. PRE-PROGRAM SMOOTHNESS
@@ -481,6 +555,7 @@ capture noisily {
         rdpost F `g' pre2019_499_state y_`g' rv -1
     }
 }
+capture restore
 
 * F2. 2019 attendance of the 2020 households, at the 2020 cutoff (panel)
 capture noisily {
@@ -490,8 +565,8 @@ capture noisily {
     keep if ano == 2019
     sort idp_i trimestre
     by idp_i: keep if _n == 1
-    keep idp_i asiste
-    rename asiste asiste_2019
+    keep idp_i asiste ipcf
+    rename (asiste ipcf) (asiste_2019 ipcf_2019)
     tempfile a19
     save `a19'
     restore
@@ -512,14 +587,23 @@ capture noisily {
     foreach g in sons daus kids {
         gen a_`g' = asiste_2019 if is_`g' == 1
         bysort idp_h: egen y_`g' = mean(a_`g')
+        gen b_`g' = asiste if is_`g' == 1
+        bysort idp_h: egen z_`g' = mean(b_`g')
     }
-    collapse (first) rv miembros urbano prop_male nivedu_hh region_num state_num ///
-        y_sons y_daus y_kids, by(idp_h)
+    * 2019 household per-capita income (pre-AE) of the same households
+    bysort idp_h: egen double ipcf19_hh = mean(ipcf_2019)
+    gen double rv19 = ipcf19_hh - $cut2020
+    collapse (first) rv rv19 miembros urbano prop_male nivedu_hh region_num state_num ///
+        y_sons y_daus y_kids z_sons z_daus z_kids, by(idp_h)
     foreach g in sons daus kids {
         global RDOPTS "c(0) p(1) all masspoints(adjust) vce(cluster region_num) covs($covs_base)"
+        * F2: outcome measured in 2019, running variable 2020 income
         rdpost F `g' lag2019 y_`g' rv -1
+        * F3: outcome measured in 2020, running variable 2019 income (pre-treatment)
+        rdpost F `g' inc2019 z_`g' rv19 -1
     }
 }
+capture restore
 
 /*==============================================================================
 G. GENDER: POOLED RD WITH INTERACTIONS AND WALD TEST
@@ -546,6 +630,7 @@ capture noisily {
         postlin G diff pooled_hh_`cl' `hc'
     }
 }
+capture restore
 
 * G2. Person-level estimand (each son/daughter 18-24 is one observation)
 capture noisily {
@@ -554,7 +639,7 @@ capture noisily {
     sm_flag 2020
     keep if sm == 1
     gen double rv = ipcf - $cut2020
-    gen byte elig = (rv <= 0)
+    gen byte elig = (rv < 0) if !missing(rv)
     bysort idp_h: egen nivedu_hh = max(nivedu * (jefe == 1))
     bysort idp_h: egen prop_male = mean(hombre)
     capture drop region_num
@@ -576,6 +661,7 @@ capture noisily {
         postlin G diff person_`cl' `hc'
     }
 }
+capture restore
 
 /*==============================================================================
 H. TRANSFER CUT: EFFECTS BY QUARTER
@@ -593,25 +679,29 @@ capture noisily {
         }
     }
 }
+capture restore
 capture noisily {
     use "$out_dir\tmp_hhq2020.dta", clear
     gen byte low = (trimestre == 4)
     foreach g in sons daus kids {
         preserve
-        keep if !missing(y_`g')
-        rdrobust y_`g' rv, c(0) p(1) masspoints(adjust) vce(cluster hhid) covs($covs_base)
-        local hc = e(h_l)
-        gen double w = 1 - abs(rv) / `hc' if abs(rv) <= `hc'
-        reg y_`g' i.low##i.elig##c.rv $covs_base [aw = w] if abs(rv) <= `hc', vce(cluster hhid)
-        lincom 1.elig
-        postlin H `g' high_q2q3 `hc'
-        lincom 1.elig + 1.low#1.elig
-        postlin H `g' low_q4 `hc'
-        lincom 1.low#1.elig
-        postlin H `g' cut_diff `hc'
+        capture noisily {
+            keep if !missing(y_`g')
+            rdrobust y_`g' rv, c(0) p(1) masspoints(adjust) vce(cluster hhid) covs($covs_base)
+            local hc = e(h_l)
+            gen double w = 1 - abs(rv) / `hc' if abs(rv) <= `hc'
+            reg y_`g' i.low##i.elig##c.rv $covs_base [aw = w] if abs(rv) <= `hc', vce(cluster hhid)
+            lincom 1.elig
+            postlin H `g' high_q2q3 `hc'
+            lincom 1.elig + 1.low#1.elig
+            postlin H `g' low_q4 `hc'
+            lincom 1.low#1.elig
+            postlin H `g' cut_diff `hc'
+        }
         restore
     }
 }
+capture restore
 
 /*==============================================================================
 I. LEGAL ELIGIBILITY: PER-CAPITA OR TOTAL-INCOME RULE
@@ -629,6 +719,7 @@ capture noisily {
         }
     }
 }
+capture restore
 * I2. RD at total family income BRL 3,135 (3 minimum wages), households <= 5 members
 capture noisily {
     use "$out_dir\tmp_hh2020.dta", clear
@@ -643,11 +734,13 @@ capture noisily {
     capture noisily rddensity rvt, c(0)
     if !_rc {
         post $PH ("I") ("all") ("density_total3mw") (.) (e(T_q)) (.) (.) (.) (e(pv_q)) ///
-            (e(h_l)) (e(h_r)) (.) (.) (e(N_l) + e(N_r)) (.) (.) (.) (.) (.) (.) (.)
+            (e(h_l)) (e(h_r)) (.) (.) (e(N_l) + e(N_r)) (.) (.) (.) (.) (.) (.) (.) (.)
     }
 }
+capture restore
 
 postclose $PH
+capture restore
 
 /*==============================================================================
 EXPORT: EXCEL, REPLICATION CHECK, FIGURES, LATEX MACROS
@@ -655,14 +748,23 @@ EXPORT: EXCEL, REPLICATION CHECK, FIGURES, LATEX MACROS
 use "$out_dir\06_diag_results.dta", clear
 gen str48 key = section + "_" + group + "_" + spec
 order key
+save "$out_dir\06_diag_results.dta", replace
 export excel using "$out_dir\06_diag_results.xlsx", sheet("all_estimates") sheetreplace firstrow(variables)
 
-noi di as text _n "=== REPLICATION CHECK: paper Figure 4 reports 0.160 for sons 18-24 ==="
-noi list key tau_bc ci_l ci_u pval h_l Ne Ni nclus if inlist(key, "A_sons_base", "A_sons_base_noedu"), noobs
+noi di as text _n "=== REPLICATION CHECK ==="
+noi di as text "Paper Figure 4 shows 0.160 for sons 18-24 with bars from about 0.049 to 0.272."
+noi di as text "tau = conventional RD, tau_bc = bias-corrected RD, mdiff = mean below minus mean"
+noi di as text "above inside the bandwidth (what the household-level R plots compute)."
+noi di as text "If 0.160 equals mdiff, Figure 4 is not an RD estimate; if (0.272-0.049)/2 equals"
+noi di as text "the SE, its bars are +/-1 SE rather than 95% intervals."
+noi list key tau tau_bc mdiff se_rb ci_l ci_u pval h_l Ne Ni nclus ///
+    if inlist(key, "A_sons_base", "A_sons_base_noedu", "A_daus_base", "A_kids_base"), noobs
+noi di as text "Person level (earlier results: young men 0.272, SE 0.095):"
+noi list key tau tau_bc se_rb ci_l ci_u pval Ne Ni nclus if section == "A" & spec == "person", noobs
 
-* --- Figure 1: robustness of the sons' estimate -------------------------------
+* --- Figure 1: robustness of the sons' estimate (pp) --------------------------
 capture noisily {
-    preserve
+    use "$out_dir\06_diag_results.dta", clear
     gen order = .
     replace order = 1  if key == "A_sons_base"
     replace order = 2  if key == "B_sons_state27"
@@ -674,33 +776,40 @@ capture noisily {
     replace order = 8  if key == "D_sons_msetwo"
     replace order = 9  if key == "F_sons_pre2019_499"
     replace order = 10 if key == "F_sons_lag2019"
-    replace order = 11 if key == "I_sons_size_le5"
-    replace order = 12 if key == "I_sons_total3mw"
+    replace order = 11 if key == "F_sons_inc2019"
+    replace order = 12 if key == "I_sons_size_le5"
+    replace order = 13 if key == "I_sons_total3mw"
     keep if !missing(order) & !missing(tau_bc)
-    label define ordl 1 "Baseline (5 region clusters)" 2 "27 state clusters, same bandwidth" ///
+    foreach v in tau_bc ci_l ci_u {
+        replace `v' = 100 * `v'
+    }
+    label define ordl 1 "Main (5 region clusters)" 2 "27 state clusters, same bandwidth" ///
         3 "Robust SE (HC1), same bandwidth" 4 "At BRL 522.50 coded eligible" ///
-        5 "Donut: drop within BRL 5" 6 "Donut: drop within BRL 10" 7 "No covariates" ///
-        8 "Separate bandwidths by side" 9 "Pre-program: 2019 at BRL 499" ///
-        10 "Pre-program: 2019 attendance, 2020 cutoff" 11 "Households of 5 or fewer" ///
-        12 "Total income cutoff BRL 3,135", replace
+        5 "Excluding within BRL 5" 6 "Excluding within BRL 10" 7 "No covariates" ///
+        8 "Separate bandwidths by side" 9 "2019 outcome, 2019 cutoff BRL 499" ///
+        10 "2019 outcome, 2020 cutoff" 11 "2020 outcome, 2019 income" ///
+        12 "Households of 5 or fewer" 13 "Total income cutoff BRL 3,135", replace
     label values order ordl
     qui sum tau_bc if key == "A_sons_base"
     local b0 = r(mean)
     twoway (rcap ci_l ci_u order, horizontal lcolor("29 106 150") lwidth(medthick)) ///
            (scatter order tau_bc, mcolor("11 37 69") msymbol(O) msize(medlarge)), ///
-        ylabel(1(1)12, valuelabel angle(0) labsize(medsmall) nogrid) yscale(reverse) ///
+        ylabel(1(1)13, valuelabel angle(0) labsize(medsmall) nogrid) yscale(reverse) ///
         xline(0, lcolor(gs8)) xline(`b0', lpattern(dash) lcolor("192 57 43")) ///
-        xtitle("Effect of eligibility on attendance of sons aged 18-24", size(medsmall)) ///
+        xtitle("Effect on attendance of sons aged 18-24 (percentage points)", size(medsmall)) ///
         ytitle("") legend(off) graphregion(color(white)) plotregion(color(white)) ///
         xsize(10) ysize(6)
     graph export "$img_dir\06_RD_sons_robustness.png", replace width(2400)
-    restore
 }
+capture restore
 
-* --- Figure 2: by quarter, sons vs daughters ----------------------------------
+* --- Figure 2: by quarter, sons vs daughters (pp) -----------------------------
 capture noisily {
-    preserve
+    use "$out_dir\06_diag_results.dta", clear
     keep if section == "H" & inlist(group, "sons", "daus") & inlist(spec, "q2", "q3", "q4")
+    foreach v in tau_bc ci_l ci_u {
+        replace `v' = 100 * `v'
+    }
     gen q = real(substr(spec, 2, 1))
     gen xpos = q - 0.08 if group == "sons"
     replace xpos = q + 0.08 if group == "daus"
@@ -709,18 +818,21 @@ capture noisily {
            (rcap ci_l ci_u xpos if group == "daus", lcolor("230 159 0")) ///
            (scatter tau_bc xpos if group == "daus", mcolor("230 159 0") msymbol(D)), ///
         xlabel(2 "Q2: BRL 1,200" 3 "Q3: BRL 1,200 (Jul-Aug), BRL 600 (Sep)" 4 "Q4: BRL 600", labsize(medsmall)) ///
-        yline(0, lcolor(gs8)) ytitle("Effect of eligibility on attendance") xtitle("") ///
+        yline(0, lcolor(gs8)) ytitle("Effect on attendance (percentage points)") xtitle("") ///
         legend(order(2 "Sons 18-24" 4 "Daughters 18-24") rows(1) position(6)) ///
         graphregion(color(white)) plotregion(color(white)) xsize(10) ysize(6)
     graph export "$img_dir\06_RD_quarter_gender.png", replace width(2400)
-    restore
 }
+capture restore
 
 * --- LaTeX macros for the deck ------------------------------------------------
+use "$out_dir\06_diag_results.dta", clear
+
 capture program drop wmac
 program define wmac
-    * wmac macroname key variable format
-    args mname k var fmt
+    * wmac macroname key variable format [scale]
+    args mname k var fmt scale
+    if "`scale'" == "" local scale 1
     qui sum `var' if key == "`k'"
     local v = r(mean)
     if r(N) == 0 | missing(`v') {
@@ -728,36 +840,42 @@ program define wmac
         exit
     }
     if "`fmt'" == "p" {
-        if `v' < 0.001 local s "< 0.001"
-        else local s = strtrim(string(`v', "%5.3f"))
-        file write mac _char(92) "def" _char(92) "`mname'{`s'}" _n
+        if `v' < 0.001 file write mac _char(92) "def" _char(92) "`mname'{" _char(92) "textless{}0.001}" _n
+        else {
+            local s = strtrim(string(`v', "%5.3f"))
+            file write mac _char(92) "def" _char(92) "`mname'{`s'}" _n
+        }
         exit
     }
+    local v = `v' * `scale'
     local s = strtrim(string(abs(`v'), "`fmt'"))
-    if `v' < 0 file write mac _char(92) "def" _char(92) "`mname'{" _char(92) "textminus{}`s'}" _n
-    else       file write mac _char(92) "def" _char(92) "`mname'{`s'}" _n
+    if `v' < 0 & real("`s'") != 0 file write mac _char(92) "def" _char(92) "`mname'{" _char(92) "textminus{}`s'}" _n
+    else file write mac _char(92) "def" _char(92) "`mname'{`s'}" _n
+end
+
+* effect (pp, one decimal), 95% CI (pp, no decimals) and p-value
+capture program drop wtrip
+program define wtrip
+    args stem k
+    wmac `stem'     `k' tau_bc %5.1f 100
+    wmac `stem'Lo   `k' ci_l   %5.0f 100
+    wmac `stem'Hi   `k' ci_u   %5.0f 100
+    wmac `stem'P    `k' pval   p
 end
 
 capture file close mac
 file open mac using "$out_dir\06_rerun_macros.tex", write replace
 file write mac "% Written by 06_Referee_Diagnostics.do on `c(current_date)' `c(current_time)'" _n
+file write mac "% Effects and CIs in percentage points (eligible minus ineligible)." _n
 file write mac _char(92) "def" _char(92) "dxRunDate{`c(current_date)'}" _n
 
-* estimate, CI, p for a list of keys: wtrip MacroStem key
-capture program drop wtrip
-program define wtrip
-    args stem k
-    wmac `stem'     `k' tau_bc %5.3f
-    wmac `stem'Lo   `k' ci_l   %5.2f
-    wmac `stem'Hi   `k' ci_u   %5.2f
-    wmac `stem'P    `k' pval   p
-end
-
-* A. baseline and design table
+* A-I by household group
 foreach pair in "Sons sons" "Daus daus" "Ych ych" "Kids kids" {
     local S : word 1 of `pair'
     local g : word 2 of `pair'
     wtrip dx`S'Base   A_`g'_base
+    wmac  dx`S'Mdiff  A_`g'_base mdiff   %5.1f 100
+    wmac  dx`S'Conv   A_`g'_base tau     %5.1f 100
     wmac  dx`S'H      A_`g'_base h_l     %4.0f
     wmac  dx`S'B      A_`g'_base b_l     %4.0f
     wmac  dx`S'Ne     A_`g'_base Ne      %5.0f
@@ -767,32 +885,30 @@ foreach pair in "Sons sons" "Daus daus" "Ych ych" "Kids kids" {
     wmac  dx`S'SuppI  A_`g'_base supp_i  %5.0f
     wmac  dx`S'Mass   A_`g'_base mass0   %5.0f
     wmac  dx`S'ClReg  A_`g'_base nclus   %3.0f
-    wmac  dx`S'Cmean  A_`g'_base cmean   %4.2f
+    wmac  dx`S'Cmean  A_`g'_base cmean   %4.0f 100
     wtrip dx`S'NoEdu  A_`g'_base_noedu
-    * B. inference
     wtrip dx`S'State  B_`g'_state27
     wmac  dx`S'ClState B_`g'_state27 nclus %3.0f
     wtrip dx`S'Hc     B_`g'_hc1
     wtrip dx`S'StateNewH B_`g'_state27_newh
-    * C. running variable
     wtrip dx`S'MassElig C_`g'_mass_elig
     wtrip dx`S'MassEligState C_`g'_mass_elig_state
     wtrip dx`S'DonutFive C_`g'_donut5
     wtrip dx`S'DonutTen  C_`g'_donut10
     wtrip dx`S'DonutTwenty C_`g'_donut20
-    * D. specification
     wtrip dx`S'NoCov  D_`g'_nocovs
     wtrip dx`S'Msetwo D_`g'_msetwo
     wtrip dx`S'PlotSpec D_`g'_rdplot_spec
     wtrip dx`S'Ptwo   D_`g'_p2
-    * F. pre-program
     wtrip dx`S'Pre    F_`g'_pre2019_499
     wtrip dx`S'Lag    F_`g'_lag2019
-    * H. by quarter
+    wtrip dx`S'IncPre F_`g'_inc2019
     wtrip dx`S'Qtwo   H_`g'_q2
     wtrip dx`S'Qthree H_`g'_q3
     wtrip dx`S'Qfour  H_`g'_q4
-    * I. legal eligibility
+    wtrip dx`S'High   H_`g'_high_q2q3
+    wtrip dx`S'Low    H_`g'_low_q4
+    wtrip dx`S'Cut    H_`g'_cut_diff
     wtrip dx`S'Small  I_`g'_size_le5
     wtrip dx`S'Large  I_`g'_size_ge6
     wtrip dx`S'Total  I_`g'_total3mw
@@ -800,19 +916,31 @@ foreach pair in "Sons sons" "Daus daus" "Ych ych" "Kids kids" {
     wmac  dx`S'TotalNi I_`g'_total3mw Ni %5.0f
     wtrip dx`S'TotalState I_`g'_total3mw_state
 }
+capture restore
+* A2. person level
+foreach pair in "Ym ym" "Yw yw" "Y y" "Kid kid" {
+    local S : word 1 of `pair'
+    local g : word 2 of `pair'
+    wtrip dx`S'Pers      A_`g'_person
+    wtrip dx`S'PersState B_`g'_person_state27
+    wmac  dx`S'PersNe    A_`g'_person Ne %5.0f
+    wmac  dx`S'PersNi    A_`g'_person Ni %5.0f
+}
+capture restore
 * C. density and mass point
-wmac dxDensP       C_all_density_rv      pval p
-wmac dxDensEligP   C_all_density_rve     pval p
-wmac dxDensSonsP   C_sons_density_rv     pval p
+wmac dxDensP       C_all_density_rv       pval p
+wmac dxDensEligP   C_all_density_rve      pval p
+wmac dxDensSonsP   C_sons_density_rv      pval p
 wmac dxDensTotalP  I_all_density_total3mw pval p
-wmac dxMassCount   C_all_mass_at_cutoff  mass0 %5.0f
-wmac dxHHCount     C_all_mass_at_cutoff  N     %6.0f
-* E. balance
-wmac dxBalJointP   E_sons_joint_balance  pval p
+wmac dxMassCount   C_all_mass_at_cutoff   mass0 %5.0f
+wmac dxHHCount     C_all_mass_at_cutoff   N     %6.0f
+* E. balance (urban and has-son in pp; household size in members)
+wmac  dxBalJointP  E_sons_joint_balance  pval p
 wtrip dxBalUrban   E_urbano_bal_all
-wtrip dxBalSize    E_miembros_bal_all
 wtrip dxBalHasSon  E_has_son_bal_all
 wtrip dxBalHasDau  E_has_dau_bal_all
+wmac  dxBalSize    E_miembros_bal_all tau_bc %5.2f
+wmac  dxBalSizeP   E_miembros_bal_all pval   p
 * G. gender
 wtrip dxGenSons    G_sons_pooled_hh_hhid
 wtrip dxGenDaus    G_daus_pooled_hh_hhid
@@ -821,14 +949,6 @@ wmac  dxGenDiffPState G_diff_pooled_hh_state_num pval p
 wmac  dxGenH       G_diff_pooled_hh_hhid h_l %4.0f
 wtrip dxGenPersDiff G_diff_person_hhid
 wmac  dxGenPersDiffPState G_diff_person_state_num pval p
-* H. transfer cut (pooled household-quarter regressions)
-foreach pair in "Sons sons" "Daus daus" "Kids kids" {
-    local S : word 1 of `pair'
-    local g : word 2 of `pair'
-    wtrip dx`S'High H_`g'_high_q2q3
-    wtrip dx`S'Low  H_`g'_low_q4
-    wtrip dx`S'Cut  H_`g'_cut_diff
-}
 file close mac
 
 noi di as text _n "=== DONE ==="
